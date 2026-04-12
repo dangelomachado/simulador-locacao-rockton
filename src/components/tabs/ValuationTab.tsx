@@ -95,6 +95,8 @@ export function ValuationTab({ params, result }: Props) {
     setAcadPorAno(copy);
   };
 
+  // custoEquipBruto = valor total do ativo (para NAV/portfolio contabil)
+  // custoEquipLiquido = investimento real (desconta sinal + venda acessorios) → para CAPEX
   const perAcad = useMemo(() => ({
     receitaMes: result.mensMedia,
     custosOpMes: result.custosOpMes,
@@ -102,7 +104,10 @@ export function ValuationTab({ params, result }: Props) {
     deprecMes: result.depreciacaoMes,
     impostosMes: result.totalImpostos,
     lucroLiqMes: result.lucroLiqMes,
-    custoEquip: result.custoLocado,
+    custoEquipBruto: result.custoLocado,
+    custoEquipLiquido: result.exposicaoLiquida, // custoLocado - sinal - adesao - venda acessorios
+    sinalCliente: result.sinalCliente,
+    recVendaAcess: result.recVendaAcess,
   }), [result]);
 
   const projection = useMemo(() => {
@@ -111,7 +116,7 @@ export function ValuationTab({ params, result }: Props) {
     for (let i = 0; i < 5; i++) {
       const academias = acadPorAno[i] || 0;
       const novas = Math.max(0, academias - acadAnterior);
-      const capex = novas * perAcad.custoEquip;
+      const capex = novas * perAcad.custoEquipLiquido;
       const fatorReajuste = Math.pow(1 + params.reajuste / 100, i);
       const receitaAnual = perAcad.receitaMes * fatorReajuste * 12 * academias;
       const custosOpAnual = perAcad.custosOpMes * 12 * academias;
@@ -148,7 +153,7 @@ export function ValuationTab({ params, result }: Props) {
 
   const metricas = useMemo(() => {
     const acadAtual = acadPorAno[0] || qtdAcademias;
-    const portfolioContabil = perAcad.custoEquip * acadAtual;
+    const portfolioContabil = perAcad.custoEquipBruto * acadAtual;
     const portfolioEconomico = portfolioContabil * 0.80;
     const dividaFIDC = portfolioContabil * ((fidcParams.pctSenior + fidcParams.pctMezanino) / 100);
     const dividaTotal = dividaExterna > 0 ? dividaExterna : dividaFIDC;
@@ -159,7 +164,7 @@ export function ValuationTab({ params, result }: Props) {
     const receitaAnual = perAcad.receitaMes * 12 * acadAtual;
     const yieldCarteira = portfolioContabil > 0 ? (receitaAnual / portfolioContabil) * 100 : 0;
     const spreadLiquido = yieldCarteira - params.capital;
-    const cacPayback = perAcad.lucroLiqMes > 0 ? perAcad.custoEquip / perAcad.lucroLiqMes : 999;
+    const cacPayback = perAcad.lucroLiqMes > 0 ? perAcad.custoEquipLiquido / perAcad.lucroLiqMes : 999;
     const renovacao = 100 - (churnMensal * 12);
     const ebitdaAnual = (perAcad.receitaMes - perAcad.custosOpMes) * 12 * acadAtual;
     const servicoDivida = perAcad.custoCapMes * 12 * acadAtual;
@@ -290,8 +295,15 @@ export function ValuationTab({ params, result }: Props) {
           <NumInput label="WACC (% a.a.)" value={wacc} onChange={setWacc} suffix="%" />
           <NumInput label="Cresc. Terminal (% a.a.)" value={crescimento} onChange={setCrescimento} suffix="%" />
           <div className="text-sm">
-            <span className="text-gray-600 font-medium">Custo/Academia</span>
-            <p className="mt-2 font-mono font-semibold text-gray-800">{fmt(params.custoTotal)}</p>
+            <span className="text-gray-600 font-medium">Investimento/Academia</span>
+            <p className="mt-1 font-mono font-semibold text-gray-800">{fmt(perAcad.custoEquipLiquido)}</p>
+            {(perAcad.sinalCliente > 0 || perAcad.recVendaAcess > 0) && (
+              <div className="text-[10px] text-gray-400 mt-0.5 space-y-0">
+                <p>Bruto: {fmt(perAcad.custoEquipBruto)}</p>
+                {perAcad.sinalCliente > 0 && <p>(-) Sinal: {fmt(perAcad.sinalCliente)}</p>}
+                {perAcad.recVendaAcess > 0 && <p>(-) Acess. avista: {fmt(perAcad.recVendaAcess)}</p>}
+              </div>
+            )}
             <p className="text-[10px] text-gray-400">Reajuste: {pc2(params.reajuste)}% a.a.</p>
           </div>
           <NumInput label="Divida Externa (R$)" value={dividaExterna} onChange={setDividaExterna} suffix="R$" step={10000} />
