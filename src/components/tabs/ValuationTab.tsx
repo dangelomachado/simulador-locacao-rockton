@@ -89,6 +89,14 @@ export function ValuationTab({ params, result }: Props) {
   const [clr, setClr] = useState(1.0);
   const [dividaExterna, setDividaExterna] = useState(0);
 
+  // 2º Ciclo params
+  const [c2MensMedia, setC2MensMedia] = useState(10000);
+  const [c2Prazo, setC2Prazo] = useState(48);
+  const [c2CustosOpPct, setC2CustosOpPct] = useState(15); // % da receita
+  const [c2CustoCapPct, setC2CustoCapPct] = useState(params.capital);
+  const [c2RecondPct, setC2RecondPct] = useState(params.recond || 20);
+  const [c2Residual, setC2Residual] = useState((params.residual || 10) * 0.5);
+
   const updateAcad = (idx: number, val: number) => {
     const copy = [...acadPorAno];
     copy[idx] = val;
@@ -171,6 +179,62 @@ export function ValuationTab({ params, result }: Props) {
     const dscr = servicoDivida > 0 ? ebitdaAnual / servicoDivida : 99;
     return { nav, navAjustado, pNav, ltv, portfolioContabil, portfolioEconomico, dividaTotal, yieldCarteira, spreadLiquido, cacPayback, renovacao, dscr };
   }, [perAcad, acadPorAno, qtdAcademias, valuation, params, fidcParams, churnMensal, dividaExterna]);
+
+  // --- 2º Ciclo Valuation ---
+  const ciclo2Val = useMemo(() => {
+    const custoRecond = perAcad.custoEquipBruto * (c2RecondPct / 100);
+    const custosOpMes = c2MensMedia * (c2CustosOpPct / 100);
+    const custoCapMes = custoRecond * (c2CustoCapPct / 100 / 12);
+    const deprecMes = custoRecond * (1 - c2Residual / 100) / c2Prazo;
+    // Impostos simplificados ~34% Lucro Real
+    const lucroPreTax = c2MensMedia - custosOpMes - custoCapMes - deprecMes;
+    const impostosMes = Math.max(0, lucroPreTax * 0.34);
+    const lucroLiqMes = lucroPreTax - impostosMes;
+    const margemLiq = c2MensMedia > 0 ? (lucroLiqMes / c2MensMedia) * 100 : 0;
+
+    // Projecao 5 anos (2º ciclo comeca apos 1º ciclo)
+    const anos: AnoProjection[] = [];
+    let acadAnterior = 0;
+    for (let i = 0; i < 5; i++) {
+      const academias = acadPorAno[i] || 0;
+      const novas = Math.max(0, academias - acadAnterior);
+      const capex = novas * custoRecond;
+      const fatorReajuste = Math.pow(1 + params.reajuste / 100, i);
+      const recAnual = c2MensMedia * fatorReajuste * 12 * academias;
+      const custosOpAnual = custosOpMes * 12 * academias;
+      const custoCapAnual = custoCapMes * 12 * academias;
+      const deprecAnual = deprecMes * 12 * academias;
+      const ebitda = recAnual - custosOpAnual;
+      const ebt = ebitda - custoCapAnual - deprecAnual;
+      const impAnual = Math.max(0, ebt * 0.34);
+      const lucroLiqAnual = ebt - impAnual;
+      const fcLivre = lucroLiqAnual + deprecAnual - capex;
+      const fatorDesconto = Math.pow(1 + wacc / 100, i + 1);
+      const fcDescontado = fcLivre / fatorDesconto;
+      anos.push({ ano: i + 1, academias, receitaAnual: recAnual, custosOpAnual, ebitda, deprecAnual, custoCapAnual, ebt, impostosAnual: impAnual, lucroLiqAnual, fcLivre, capex, fcDescontado });
+      acadAnterior = academias;
+    }
+
+    const somaFCDescontado = anos.reduce((s, p) => s + p.fcDescontado, 0);
+    const ultimoFC = anos[4]?.fcLivre || 0;
+    const fcTerminal = ultimoFC * (1 + crescimento / 100);
+    const valorTerminal = (wacc - crescimento) > 0 ? fcTerminal / ((wacc - crescimento) / 100) : 0;
+    const valorTerminalDescontado = valorTerminal / Math.pow(1 + wacc / 100, 5);
+    const ev = somaFCDescontado + valorTerminalDescontado;
+    const ultimaReceita = anos[4]?.receitaAnual || 0;
+    const ultimoEbitda = anos[4]?.ebitda || 0;
+    const multiploEbitda = ultimoEbitda > 0 ? ev / ultimoEbitda : 0;
+    const multiploReceita = ultimaReceita > 0 ? ev / ultimaReceita : 0;
+
+    return {
+      custoRecond, custosOpMes, custoCapMes, deprecMes, impostosMes, lucroLiqMes, margemLiq,
+      anos, somaFCDescontado, ultimoFC, fcTerminal, valorTerminal, valorTerminalDescontado, ev,
+      multiploEbitda, multiploReceita,
+    };
+  }, [perAcad, c2MensMedia, c2Prazo, c2CustosOpPct, c2CustoCapPct, c2RecondPct, c2Residual, acadPorAno, params.reajuste, wacc, crescimento]);
+
+  // Valuation combinado (1º + 2º ciclo)
+  const evCombinado = valuation.enterpriseValue + ciclo2Val.ev;
 
   const NumInput = ({ label, value, onChange, suffix, step }: {
     label: string; value: number; onChange: (v: number) => void; suffix?: string; step?: number;
@@ -406,10 +470,151 @@ export function ValuationTab({ params, result }: Props) {
         ))}
       </div>
 
+      {/* ========== 2º CICLO VALUATION ========== */}
+      <div className="border-t-2 border-emerald-300 pt-6 space-y-6">
+        <div className="bg-gradient-to-r from-emerald-600 to-emerald-700 rounded-xl p-5 text-center shadow-md">
+          <p className="text-[11px] text-emerald-200 font-semibold tracking-wide">Enterprise Value — 2o Ciclo (Recondicionamento)</p>
+          <p className="text-4xl font-bold text-white font-mono mt-2">{fM(ciclo2Val.ev)}</p>
+          <div className="flex justify-center gap-6 mt-2 text-xs text-emerald-200 font-mono">
+            <span>{pc2(ciclo2Val.multiploEbitda)}x EBITDA</span>
+            <span>{pc2(ciclo2Val.multiploReceita)}x Receita</span>
+            <span>Recond: {fM(ciclo2Val.custoRecond)}/acad</span>
+          </div>
+        </div>
+
+        {/* EV Combinado */}
+        <div className="bg-gradient-to-r from-purple-600 to-purple-700 rounded-xl p-5 text-center shadow-md">
+          <p className="text-[11px] text-purple-200 font-semibold tracking-wide">Enterprise Value Combinado (1o + 2o Ciclo)</p>
+          <p className="text-4xl font-bold text-white font-mono mt-2">{fM(evCombinado)}</p>
+          <div className="flex justify-center gap-6 mt-2 text-xs text-purple-200 font-mono">
+            <span>1o Ciclo: {fM(valuation.enterpriseValue)}</span>
+            <span>2o Ciclo: {fM(ciclo2Val.ev)}</span>
+            <span>+{pc2(ciclo2Val.ev > 0 && valuation.enterpriseValue > 0 ? (ciclo2Val.ev / valuation.enterpriseValue) * 100 : 0)}% adicional</span>
+          </div>
+        </div>
+
+        {/* Premissas 2o Ciclo */}
+        <div className="bg-white rounded-xl border border-emerald-200 p-5 shadow-sm">
+          <h3 className="text-[11px] font-semibold text-emerald-600 tracking-wide mb-4">Premissas 2o Ciclo</h3>
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
+            <NumInput label="Mensalidade Media (R$)" value={c2MensMedia} onChange={setC2MensMedia} suffix="R$" step={500} />
+            <NumInput label="Prazo (meses)" value={c2Prazo} onChange={setC2Prazo} step={12} />
+            <NumInput label="Recondicionamento (% custo)" value={c2RecondPct} onChange={setC2RecondPct} suffix="%" step={1} />
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+            <NumInput label="Custos Op. (% receita)" value={c2CustosOpPct} onChange={setC2CustosOpPct} suffix="%" step={1} />
+            <NumInput label="Custo Capital (% a.a.)" value={c2CustoCapPct} onChange={setC2CustoCapPct} suffix="%" step={0.5} />
+            <NumInput label="Residual 2o Ciclo (%)" value={c2Residual} onChange={setC2Residual} suffix="%" step={1} />
+          </div>
+          <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+            <div className="bg-emerald-50 rounded-lg border border-emerald-200 p-3">
+              <span className="text-gray-500 block text-[10px] font-semibold">Custo Recond./Acad</span>
+              <span className="font-bold font-mono text-emerald-700">{fmt(ciclo2Val.custoRecond)}</span>
+            </div>
+            <div className="bg-emerald-50 rounded-lg border border-emerald-200 p-3">
+              <span className="text-gray-500 block text-[10px] font-semibold">Lucro Liq./mes/acad</span>
+              <span className={`font-bold font-mono ${ciclo2Val.lucroLiqMes >= 0 ? "text-emerald-700" : "text-red-500"}`}>{fmt(ciclo2Val.lucroLiqMes)}</span>
+            </div>
+            <div className="bg-emerald-50 rounded-lg border border-emerald-200 p-3">
+              <span className="text-gray-500 block text-[10px] font-semibold">Margem Liquida</span>
+              <span className={`font-bold font-mono ${ciclo2Val.margemLiq >= 10 ? "text-emerald-700" : "text-red-500"}`}>{pc2(ciclo2Val.margemLiq)}%</span>
+            </div>
+            <div className="bg-emerald-50 rounded-lg border border-emerald-200 p-3">
+              <span className="text-gray-500 block text-[10px] font-semibold">CAPEX vs 1o Ciclo</span>
+              <span className="font-bold font-mono text-emerald-700">{pc2((ciclo2Val.custoRecond / Math.max(1, perAcad.custoEquipLiquido)) * 100)}%</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Projecao 5 anos 2o Ciclo */}
+        <div className="bg-white rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
+          <h3 className="text-[11px] font-semibold text-emerald-600 tracking-wide p-4 border-b border-emerald-100">Projecao 5 Anos — 2o Ciclo</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-emerald-50">
+                <tr>
+                  <th className="p-3 text-left text-[11px] font-semibold text-gray-500">Item</th>
+                  {ciclo2Val.anos.map((p) => (
+                    <th key={p.ano} className="p-3 text-right text-[11px] font-semibold text-gray-500">Ano {p.ano}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {[
+                  { l: "Academias", key: "academias", bold: true, isNum: true },
+                  { l: "Receita", key: "receitaAnual", bold: true },
+                  { l: "(-) Custos Op.", key: "custosOpAnual", neg: true },
+                  { l: "= EBITDA", key: "ebitda", bold: true, highlight: true },
+                  { l: "(-) Custo Capital", key: "custoCapAnual", neg: true },
+                  { l: "(-) Depreciacao", key: "deprecAnual", neg: true },
+                  { l: "(-) Impostos", key: "impostosAnual", neg: true },
+                  { l: "= Lucro Liquido", key: "lucroLiqAnual", bold: true },
+                  { l: "(-) CAPEX", key: "capex", neg: true },
+                  { l: "(+) Depreciacao", key: "deprecAnual" },
+                  { l: "= FCF", key: "fcLivre", bold: true, green: true },
+                  { l: "FCF Descontado", key: "fcDescontado", bold: true },
+                ].map(({ l, key, bold, highlight, green, neg, isNum }) => (
+                  <tr key={l} className={highlight ? "bg-emerald-50/50" : ""}>
+                    <td className={`p-3 ${bold ? "font-bold" : ""} ${green ? "text-emerald-700" : "text-gray-600"}`}>{l}</td>
+                    {ciclo2Val.anos.map((p) => {
+                      const val = (p as unknown as Record<string, number>)[key] || 0;
+                      const display = neg ? -val : val;
+                      return (
+                        <td key={p.ano} className={`p-3 text-right font-mono ${bold ? "font-bold" : ""} ${green ? "text-emerald-700" : display < 0 ? "text-red-400" : "text-gray-700"}`}>
+                          {isNum ? val.toLocaleString('pt-BR') : fM(display)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* DCF 2o Ciclo */}
+        <div className="bg-white rounded-xl border border-emerald-200 overflow-hidden shadow-sm">
+          <h3 className="text-[11px] font-semibold text-emerald-600 tracking-wide p-4 border-b border-emerald-100">DCF — 2o Ciclo</h3>
+          <table className="w-full text-sm">
+            <tbody className="divide-y divide-gray-100">
+              <tr><td className="p-3 text-gray-600 font-semibold">Soma FCF Descontado (5 anos)</td><td className="p-3 text-right font-mono font-semibold text-gray-700">{fM(ciclo2Val.somaFCDescontado)}</td></tr>
+              <tr><td className="p-3 text-gray-500">FCF Ano 5</td><td className="p-3 text-right font-mono text-gray-500">{fM(ciclo2Val.ultimoFC)}</td></tr>
+              <tr><td className="p-3 text-gray-500">Valor Terminal (Gordon)</td><td className="p-3 text-right font-mono text-gray-700">{fM(ciclo2Val.valorTerminal)}</td></tr>
+              <tr><td className="p-3 text-gray-500">Valor Terminal Descontado</td><td className="p-3 text-right font-mono font-semibold text-gray-700">{fM(ciclo2Val.valorTerminalDescontado)}</td></tr>
+              <tr className="bg-emerald-50"><td className="p-3 text-emerald-700 font-bold text-lg">EV 2o Ciclo</td><td className="p-3 text-right font-mono font-bold text-emerald-700 text-lg">{fM(ciclo2Val.ev)}</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* KPIs comparativos */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-center shadow-sm">
+            <p className="text-[10px] text-gray-500 font-semibold tracking-wide">EV 1o Ciclo</p>
+            <p className="text-xl font-bold font-mono mt-1 text-blue-700">{fM(valuation.enterpriseValue)}</p>
+            <p className="text-[10px] text-gray-400 mt-1">Equipamento novo</p>
+          </div>
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-center shadow-sm">
+            <p className="text-[10px] text-gray-500 font-semibold tracking-wide">EV 2o Ciclo</p>
+            <p className="text-xl font-bold font-mono mt-1 text-emerald-700">{fM(ciclo2Val.ev)}</p>
+            <p className="text-[10px] text-gray-400 mt-1">Recondicionamento</p>
+          </div>
+          <div className="bg-purple-50 border border-purple-200 rounded-xl p-4 text-center shadow-sm">
+            <p className="text-[10px] text-gray-500 font-semibold tracking-wide">EV Combinado</p>
+            <p className="text-xl font-bold font-mono mt-1 text-purple-700">{fM(evCombinado)}</p>
+            <p className="text-[10px] text-gray-400 mt-1">1o + 2o ciclo</p>
+          </div>
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-center shadow-sm">
+            <p className="text-[10px] text-gray-500 font-semibold tracking-wide">Margem 2o Ciclo</p>
+            <p className="text-xl font-bold font-mono mt-1 text-emerald-700">{pc2(ciclo2Val.margemLiq)}%</p>
+            <p className="text-[10px] text-gray-400 mt-1">vs {pc2(result.margemLiq)}% (1o)</p>
+          </div>
+        </div>
+      </div>
+
       {/* Nota */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
         <p className="text-sm text-gray-600 leading-relaxed">
-          Para empresas de locacao de equipamentos como a Rockton, as metricas mais relevantes sao: <strong className="text-gray-800">EV/EBITDA</strong> (multiplo primario), <strong className="text-gray-800">Yield da carteira</strong> (receita / valor portfolio), <strong className="text-gray-800">NAV ajustado</strong> (valor economico menos funding), e <strong className="text-gray-800">Taxa de churn</strong>. O mercado negocia tipicamente entre <strong className="text-blue-700">7-12x EBITDA</strong>, com premio para carteiras com churn baixo e funding estruturado (FIDC).
+          Para empresas de locacao de equipamentos como a Rockton, as metricas mais relevantes sao: <strong className="text-gray-800">EV/EBITDA</strong> (multiplo primario), <strong className="text-gray-800">Yield da carteira</strong> (receita / valor portfolio), <strong className="text-gray-800">NAV ajustado</strong> (valor economico menos funding), e <strong className="text-gray-800">Taxa de churn</strong>. O mercado negocia tipicamente entre <strong className="text-blue-700">7-12x EBITDA</strong>, com premio para carteiras com churn baixo e funding estruturado (FIDC). O 2o ciclo agrega valor significativo por reutilizar ativos ja depreciados com CAPEX reduzido (recondicionamento).
         </p>
       </div>
     </div>

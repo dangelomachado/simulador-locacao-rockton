@@ -94,6 +94,7 @@ export function ControlPanel({ result }: ControlPanelProps) {
         <SliderField label="Sinal" value={params.sinal} min={0} max={50} step={1} onChange={(v) => setParam("sinal", v)} />
         <SliderField label="Adesao" value={params.adesao} min={0} max={10} step={0.5} onChange={(v) => setParam("adesao", v)} />
         <SliderField label="Residual" value={params.residual} min={0} max={50} step={1} onChange={(v) => setParam("residual", v)} />
+        <SliderField label="Custo Capital (a.a.)" value={params.capital} min={0} max={30} step={0.5} onChange={(v) => setParam("capital", v)} />
       </div>
 
       {/* Resumo */}
@@ -207,10 +208,6 @@ export function ControlPanel({ result }: ControlPanelProps) {
               <SliderField label="Logistica" value={params.logistica} min={0} max={10} step={0.5} onChange={(v) => setParam("logistica", v)} />
               <SliderField label="Inadimplencia" value={params.inad} min={0} max={10} step={0.5} onChange={(v) => setParam("inad", v)} />
               <SliderField label="Multa Rescisao" value={params.multa} min={0} max={30} step={1} onChange={(v) => setParam("multa", v)} />
-            </div>
-            <div className="space-y-2">
-              <h4 className="text-[11px] font-semibold text-slate-500 tracking-wide">Financeiro</h4>
-              <SliderField label="Custo Capital (a.a.)" value={params.capital} min={0} max={30} step={0.5} onChange={(v) => setParam("capital", v)} />
             </div>
             <div className="space-y-2">
               <h4 className="text-[11px] font-semibold text-slate-500 tracking-wide">Impostos Lucro Real</h4>
